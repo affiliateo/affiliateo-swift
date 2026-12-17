@@ -42,6 +42,14 @@ import WebKit
 /// the app calls restoreBubble() (Affiliateo.restoreChatBubble()), and the
 /// app hears about it through Affiliateo.onChatBubbleHidden.
 ///
+/// 4.20.0: the chat opens at once. Once the bubble has been on screen for a
+/// moment, the chat page is loaded ahead, out of sight (ChatPage), and the same
+/// page is kept after the chat closes; openChat() goes by the answer at hand.
+/// The bubble can say a few words ("Chat with us") until the chat is first
+/// opened on this phone, its green dot shows beside the red number, and both
+/// sit in a gap cut out of the bubble instead of a white ring. The phone tells
+/// the server once that the bubble was seen.
+///
 /// The visitor's key to their thread (a token the server hands out with their
 /// first message) is kept in the Keychain, on this phone only (4.15.4, review
 /// S18; ChatTokenStore): never in a backup, and deleting the app still starts
@@ -79,6 +87,24 @@ final class LiveChat {
     private var look = ChatRules.BubbleLook()
     /// The app's own message box text (setChatPlaceholder), over the dashboard's.
     private var placeholder: String?
+    /// The app's own words on the bubble (setChatBubbleLabel): nil leaves it
+    /// to the dashboard, empty is none (4.20.0).
+    private var label: String?
+
+    // The chat page, loaded ahead and kept (4.20.0).
+    /// The page for the next open, or the one on screen.
+    private(set) var page: ChatPage?
+    /// ChatRules.configFacts of the config in use.
+    private var configFacts: String?
+    /// The last config read was answered by the server (200), so an "off" in
+    /// it is the owner's and not a hiccup's.
+    private var configAnswered = false
+    /// Waits out the moment the bubble has to be on screen.
+    private var lookout: Task<Void, Never>?
+    /// A page loaded ahead failed: the next one waits a little.
+    private var warmNotBefore: Date?
+    /// The server was told, or asked, about the seen bubble in this launch.
+    private var seenSent = false
 
     // The live socket on the thread, for the red number.
     private var socket: URLSessionWebSocketTask?
@@ -161,18 +187,29 @@ final class LiveChat {
         }
         // At once from the last answer this phone kept, then checked with the
         // server (turned off there, it goes away again).
-        if config == nil, let data = UserDefaults.standard.data(forKey: ChatRules.configKey(env.appId)) {
-            let saved = ChatRules.parseConfig(data)
-            if saved.enabled {
-                config = saved
-                placeBubble()
-            }
-        }
+        if useSavedConfig(env) { placeBubble() }
         Task {
             await refreshConfig(force: configCheckedAt == nil)
             placeBubble()
             await refreshUnread(force: true)
         }
+    }
+
+    /// The last answer this phone kept, while there is none yet in this
+    /// launch. True when the chat is on by it.
+    private func useSavedConfig(_ env: ChatRules.Env) -> Bool {
+        guard config == nil, let data = UserDefaults.standard.data(forKey: ChatRules.configKey(env.appId)) else { return false }
+        let saved = ChatRules.parseConfig(data)
+        guard saved.enabled else { return false }
+        config = saved
+        configFacts = ChatRules.configFacts(data)
+        return true
+    }
+
+    /// The app's own words on the bubble (4.20.0), over the dashboard's.
+    func setLabel(_ text: String?) {
+        label = text
+        if wantsBubble, config != nil { placeBubble() }
     }
 
     func setLook(_ next: ChatRules.BubbleLook) {
@@ -229,9 +266,22 @@ final class LiveChat {
 
     func open() {
         observeForeground()
-        guard env != nil else {
+        guard let env else {
             wantsOpen = true
             log("openChat waits for AffiliateoProvider")
+            return
+        }
+        _ = useSavedConfig(env)
+        // At once by the answer at hand (4.20.0); the server is asked behind
+        // it, and a chat switched off since then closes again.
+        if config?.enabled == true {
+            presentChat()
+            Task {
+                if await !refreshConfig(force: false).enabled, configAnswered {
+                    log("the chat was switched off for this app")
+                    screen?.dismiss(animated: true)
+                }
+            }
             return
         }
         Task {
@@ -277,8 +327,10 @@ final class LiveChat {
         unreadCheckedAt = nil
         visitorOnline = false
         setUnread(0)
-        // A token the closing page hands over late is not kept.
-        screen?.onToken = nil
+        // A token the closing page hands over late is not kept, and neither
+        // is the page (4.20.0).
+        page?.onToken = nil
+        page = nil
         screen?.dismiss(animated: true)
         // The server forgets this phone too (4.17.0): a reply to the last
         // person's thread must not show up for whoever holds the phone
@@ -338,8 +390,10 @@ final class LiveChat {
         let task = Task<ChatRules.Config, Never> {
             do {
                 let (data, response) = try await URLSession.shared.data(for: request)
-                guard (response as? HTTPURLResponse)?.statusCode == 200 else { return .off }
+                self.configAnswered = (response as? HTTPURLResponse)?.statusCode == 200
+                guard self.configAnswered else { return .off }
                 UserDefaults.standard.set(data, forKey: ChatRules.configKey(env.appId))
+                self.configFacts = ChatRules.configFacts(data)
                 return ChatRules.parseConfig(data)
             } catch {
                 self.log("config check failed (network)")
@@ -362,6 +416,8 @@ final class LiveChat {
     /// goes on (4.17.0): the push token's registration, the greeting's
     /// notification and the wiggle's pace.
     private func configArrived() {
+        // Nothing of a chat that is off is kept (4.20.0).
+        if config?.enabled != true, screen == nil { page = nil }
         syncPush()
         notifyGreetingIfDue()
         syncWiggle()
@@ -386,6 +442,7 @@ final class LiveChat {
             UserDefaults.standard.set(frame.saved, forKey: ChatRules.configKey(env.appId))
             noteGreeting(answer, appId: env.appId)
         }
+        configFacts = ChatRules.configFacts(frame.saved)
         config = answer
         configCheckedAt = Date()
         if !answer.enabled {
@@ -437,6 +494,20 @@ final class LiveChat {
         ) { _ in
             Task { @MainActor in LiveChat.shared.wentAway() }
         }
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            Task { @MainActor in LiveChat.shared.memoryIsLow() }
+        }
+    }
+
+    /// The app is short of memory: a chat page nobody is looking at goes (4.20.0).
+    func memoryIsLow() {
+        guard screen == nil, page != nil else { return }
+        page = nil
+        warmNotBefore = Date().addingTimeInterval(ChatRules.pageMaxAge)
     }
 
     /// The owner may have switched the chat on or off while the app was away,
@@ -494,7 +565,11 @@ final class LiveChat {
         // An iPhone gets the owner's phone size ("auto" makes it smaller), an iPad the other.
         let size = CGFloat(UIDevice.current.userInterfaceIdiom == .phone ? style.sizePhone : style.size)
         let glass = style.style == "glass"
-        if let existing = bubble, existing.size != size || existing.glass != glass || existing.colors != (style.color, style.iconColor) {
+        let language = Locale.preferredLanguages.first ?? "en"
+        let words = ChatRules.bubbleLabel(own: label, bubble: config.bubble, language: language, opened: openedOnce(env.appId))
+        let room = window.bounds.width
+        if let existing = bubble, existing.size != size || existing.glass != glass || existing.colors != (style.color, style.iconColor)
+            || existing.label != words || (words != nil && existing.room != room) {
             existing.removeFromSuperview()
             bubble = nil
         }
@@ -504,6 +579,9 @@ final class LiveChat {
             glass: glass,
             color: style.color,
             iconColor: style.iconColor,
+            label: words,
+            rightToLeft: language.lowercased().hasPrefix("ar"),
+            room: room,
             onHide: { LiveChat.shared.personHid() }
         ) { LiveChat.shared.open() }
         bubble = view
@@ -514,6 +592,12 @@ final class LiveChat {
         view.isHidden = false
         paintBubble()
         startSocket()
+    }
+
+    /// The chat was opened on this phone before (4.20.0): no words on the
+    /// bubble any more. Somebody with a thread has opened it.
+    private func openedOnce(_ appId: String) -> Bool {
+        UserDefaults.standard.bool(forKey: ChatRules.openedKey(appId)) || storedToken(appId) != nil
     }
 
     /// THE BUBBLE IS FOR THE APP'S PAGES (4.15.2, review E1): it sits just
@@ -577,6 +661,9 @@ final class LiveChat {
     /// closed and the app is in front, at the app's own pace or the
     /// dashboard's; stops it otherwise.
     private func syncWiggle() {
+        // What waits for the bubble to have been on screen follows the same
+        // moments (4.20.0).
+        defer { syncLookout() }
         let shown = bubble?.isHidden == false && screen == nil && inFront
         // Hidden, behind the opening chat or out of sight: a wiggle that is
         // playing is cut, back to rest.
@@ -605,6 +692,152 @@ final class LiveChat {
             reduceMotion: UIAccessibility.isReduceMotionEnabled
         )
         if wiggles { bubble.wiggle() }
+    }
+
+    // MARK: The bubble on screen for a moment (4.20.0)
+
+    /// Waits out ChatRules.lookoutAfter while the bubble is on screen and
+    /// there is something to do after it: the chat page to load ahead, or
+    /// the server to tell that the bubble was seen.
+    private func syncLookout(after wait: TimeInterval = ChatRules.lookoutAfter) {
+        guard bubble?.isHidden == false, screen == nil, inFront, warmDue() != nil || seenDue() != nil else {
+            lookout?.cancel()
+            lookout = nil
+            return
+        }
+        guard lookout == nil else { return }
+        lookout = Task {
+            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            lookout = nil
+            lookedLongEnough()
+        }
+    }
+
+    private func lookedLongEnough() {
+        guard let bubble, !bubble.isHidden, screen == nil, inFront, let window = bubble.window else { return }
+        // Behind something the app presented over its pages, or a system
+        // alert: looked at again later.
+        let over = window.rootViewController?.presentedViewController
+        if UIApplication.shared.applicationState != .active || (over != nil && over?.isBeingDismissed == false) {
+            syncLookout(after: 2 * ChatRules.lookoutAfter)
+            return
+        }
+        if let body = seenDue(), let env { sendSeen(body, env) }
+        warmPage()
+    }
+
+    /// The chat page to load ahead now, or nil: the chat is off, the person
+    /// opted out, the phone saves power, or a page that serves is here.
+    private func warmDue() -> (key: ChatRules.PageKey, token: String?)? {
+        guard let env, !env.optedOut, config?.enabled == true, !ProcessInfo.processInfo.isLowPowerModeEnabled else { return nil }
+        if let warmNotBefore, Date() < warmNotBefore { return nil }
+        let dark = Self.topController(Self.hostWindow()?.rootViewController)?.traitCollection.userInterfaceStyle == .dark
+        let key = pageKey(env, dark: dark)
+        let token = storedToken(env.appId)
+        return servingPage(key, token: token) == nil ? (key, token) : nil
+    }
+
+    private func warmPage() {
+        guard let due = warmDue() else { return }
+        page = makePage(due.key, token: due.token, warm: true)
+        page?.web.frame = Self.hostWindow()?.bounds ?? .zero
+        log("the chat page is loaded ahead")
+    }
+
+    /// The body of the "seen" call while it is still due on this phone.
+    private func seenDue() -> [String: Any]? {
+        guard !seenSent, let env, !UserDefaults.standard.bool(forKey: ChatRules.seenKey(env.appId)) else { return nil }
+        return ChatRules.seenBody(env: env)
+    }
+
+    /// Once per install and app; without an answer the next launch tries again.
+    private func sendSeen(_ body: [String: Any], _ env: ChatRules.Env) {
+        guard let url = ChatRules.reachURL(apiUrl: env.apiUrl), let json = try? JSONSerialization.data(withJSONObject: body) else { return }
+        seenSent = true
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = json
+        Task {
+            guard let (_, response) = try? await URLSession.shared.data(for: request),
+                  let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status)
+            else { return }
+            UserDefaults.standard.set(true, forKey: ChatRules.seenKey(env.appId))
+        }
+    }
+
+    // MARK: The chat page (4.20.0)
+
+    private func pageKey(_ env: ChatRules.Env, dark: Bool) -> ChatRules.PageKey {
+        ChatRules.PageKey(
+            apiUrl: env.apiUrl,
+            appId: env.appId,
+            deviceId: env.optedOut ? nil : env.deviceId,
+            visitorId: env.optedOut ? nil : env.visitorId,
+            userId: env.optedOut ? nil : env.userId,
+            optedOut: env.optedOut,
+            signOuts: ChatSignOuts.current,
+            dark: dark,
+            language: Locale.preferredLanguages.first ?? "en",
+            sendColor: look.sendColor,
+            placeholder: placeholder,
+            facts: configFacts
+        )
+    }
+
+    /// The kept page, when it still serves (ChatRules.keepsPage).
+    private func servingPage(_ key: ChatRules.PageKey, token: String?) -> ChatPage? {
+        guard let page, ChatRules.keepsPage(
+            made: page.key,
+            wanted: key,
+            pageToken: page.token,
+            storedToken: token,
+            ready: page.ready,
+            age: Date().timeIntervalSince(page.madeAt)
+        ) else { return nil }
+        return page
+    }
+
+    private func makePage(_ key: ChatRules.PageKey, token: String?, warm: Bool) -> ChatPage? {
+        guard let env, let url = ChatRules.chatURL(
+            env: env,
+            token: token,
+            platform: "ios",
+            language: key.language,
+            theme: key.dark ? "dark" : "light",
+            sendColor: key.sendColor,
+            placeholder: key.placeholder,
+            warm: warm
+        ) else { return nil }
+        let page = ChatPage(url: url, key: key, token: token, inspectable: env.debug)
+        let appId = key.appId
+        // A key the page hands over is saved only while nobody signed out (or
+        // switched person) since the page was made (4.15.1).
+        page.onToken = { token in
+            guard ChatSignOuts.current == key.signOuts else { return }
+            ChatTokenStore.standard.save(token, appId: appId)
+            // A thread of their own: after a sign-out the phone may be
+            // registered for its replies again (4.17.0).
+            LiveChat.shared.syncPush()
+        }
+        page.onRead = { LiveChat.shared.setUnread(0) }
+        page.onLost = { lost in LiveChat.shared.pageLost(lost) }
+        return page
+    }
+
+    /// Somebody signed in (4.17.0, 4.20.0): the push registration names them,
+    /// and a chat page loaded ahead without their id is loaded again.
+    func personKnown() {
+        syncPush()
+        syncLookout()
+    }
+
+    /// A page nobody is looking at failed to load, or iOS ended it.
+    private func pageLost(_ lost: ChatPage) {
+        guard page === lost else { return }
+        page = nil
+        warmNotBefore = Date().addingTimeInterval(30)
     }
 
     // MARK: The live red number
@@ -758,29 +991,14 @@ final class LiveChat {
             retryOpenLater()
             return
         }
-        let dark = presenter.traitCollection.userInterfaceStyle == .dark
-        guard let url = ChatRules.chatURL(
-            env: env,
-            token: storedToken(env.appId),
-            platform: "ios",
-            language: Locale.preferredLanguages.first ?? "en",
-            theme: dark ? "dark" : "light",
-            sendColor: look.sendColor,
-            placeholder: placeholder
-        ) else { return }
+        // The page loaded ahead, or kept from the last time, when it still
+        // serves; else a new one (4.20.0).
         let appId = env.appId
-        let controller = ChatViewController(url: url, apiUrl: env.apiUrl, appId: appId, dark: dark, inspectable: env.debug)
-        // A key the page hands over is saved only while nobody signed out (or
-        // switched person) since this screen opened (4.15.1).
-        let openedAt = ChatSignOuts.current
-        controller.onToken = { token in
-            guard ChatSignOuts.current == openedAt else { return }
-            ChatTokenStore.standard.save(token, appId: appId)
-            // A thread of their own: after a sign-out the phone may be
-            // registered for its replies again (4.17.0).
-            LiveChat.shared.syncPush()
-        }
-        controller.onRead = { LiveChat.shared.setUnread(0) }
+        let token = storedToken(appId)
+        let key = pageKey(env, dark: presenter.traitCollection.userInterfaceStyle == .dark)
+        guard let shown = servingPage(key, token: token) ?? makePage(key, token: token, warm: false) else { return }
+        page = shown
+        let controller = ChatViewController(page: shown)
         controller.onClosed = { LiveChat.shared.chatClosed() }
         screen = controller
         // No wiggle while the chat slides up over the bubble, and no X
@@ -805,6 +1023,8 @@ final class LiveChat {
             guard let self, let controller, self.screen === controller else { return }
             self.stopSocket()
             self.bubble?.isHidden = true
+            // The words on the bubble have done their work (4.20.0).
+            UserDefaults.standard.set(true, forKey: ChatRules.openedKey(appId))
             self.syncWiggle()
             self.openRetries = 0
             // They are reading the chat now: its notifications leave the
@@ -834,6 +1054,8 @@ final class LiveChat {
 
     private func chatClosed() {
         screen = nil
+        // Switched off while it was open: nothing of it is kept (4.20.0).
+        if config?.enabled != true { page = nil }
         setUnread(0)
         placeBubble()
     }
@@ -1184,6 +1406,21 @@ final class ChatBubbleView: UIView {
     private let words = ChatRules.ChatWords.forLanguage(Locale.preferredLanguages.first ?? "en")
     private let pill = UILabel()
     private let dot = UIView()
+    /// Words beside the icon (4.20.0); nil for the circle.
+    let label: String?
+    /// The width of the window the words were fitted into.
+    let room: CGFloat
+    /// The whole bubble's width: `size`, or more with words.
+    let width: CGFloat
+    private let rightToLeft: Bool
+    private let labelView = UILabel()
+    /// The colored part: what the gaps around the number and the dot are cut
+    /// out of. Nil for glass: the system draws Liquid Glass itself and pays no
+    /// attention to a mask, so there the two sit on the glass.
+    private var face: CALayer?
+    /// The side of the circle a bubble with words hangs on while it is
+    /// dragged; nil while nobody drags it.
+    private var dragHangsRight: Bool?
     /// The red number and the green dot, scaled with the circle.
     private let badge: ChatRules.BadgeMetrics
     /// Distance from the window's right and bottom edges, safe area included,
@@ -1217,6 +1454,9 @@ final class ChatBubbleView: UIView {
         glass: Bool = false,
         color: String = "#1754d8",
         iconColor: String = "#ffffff",
+        label: String? = nil,
+        rightToLeft: Bool = false,
+        room: CGFloat = 0,
         onHide: @escaping () -> Void = {},
         onTap: @escaping () -> Void
     ) {
@@ -1230,7 +1470,19 @@ final class ChatBubbleView: UIView {
         self.onTap = onTap
         self.hideBadge = Self.makeHideBadge(border: CGFloat(ChatRules.badgeMetrics(size: Double(size)).border))
         self.badge = ChatRules.badgeMetrics(size: Double(size))
-        super.init(frame: CGRect(x: 0, y: 0, width: size, height: size))
+        self.label = label
+        self.rightToLeft = rightToLeft
+        self.room = room
+        // One size, whatever the phone's text size: the words are part of the bubble.
+        labelView.font = .systemFont(ofSize: CGFloat(ChatRules.labelMetrics(size: Double(size)).font), weight: .semibold)
+        labelView.text = label
+        self.width = label == nil ? size : CGFloat(ChatRules.labelWidth(
+            size: Double(size),
+            text: Double(labelView.intrinsicContentSize.width.rounded(.up)),
+            window: Double(room),
+            margin: Double(Self.margin)
+        ))
+        super.init(frame: CGRect(x: 0, y: 0, width: width, height: size))
 
         layer.cornerRadius = size / 2
         if glass {
@@ -1243,19 +1495,14 @@ final class ChatBubbleView: UIView {
         pill.textColor = .white
         pill.font = .systemFont(ofSize: CGFloat(badge.pillFont), weight: .bold)
         pill.textAlignment = .center
-        pill.layer.cornerRadius = CGFloat(badge.pillHeight) / 2
-        pill.layer.borderWidth = CGFloat(badge.border)
-        pill.layer.borderColor = UIColor.white.cgColor
+        pill.layer.cornerRadius = CGFloat(badge.pillHeight) / 2 - CGFloat(badge.border)
         pill.clipsToBounds = true
         pill.isHidden = true
         addSubview(pill)
 
-        let dotSize = CGFloat(badge.dot)
-        dot.frame = CGRect(x: -CGFloat(badge.dotOffset), y: -CGFloat(badge.dotOffset), width: dotSize, height: dotSize)
+        dot.frame = dotPlace.insetBy(dx: CGFloat(badge.border), dy: CGFloat(badge.border))
         dot.backgroundColor = UIColor(red: 0x22 / 255, green: 0xC5 / 255, blue: 0x5E / 255, alpha: 1)
-        dot.layer.cornerRadius = dotSize / 2
-        dot.layer.borderWidth = CGFloat(badge.border)
-        dot.layer.borderColor = UIColor.white.cgColor
+        dot.layer.cornerRadius = dot.frame.width / 2
         dot.isHidden = true
         addSubview(dot)
 
@@ -1267,7 +1514,7 @@ final class ChatBubbleView: UIView {
 
         isAccessibilityElement = true
         // In the person's language (4.15.2, review E14); update(unread:online:) adds the count.
-        accessibilityLabel = words.chat
+        accessibilityLabel = label ?? words.chat
         accessibilityTraits = .button
         // Hide at once, without the hold (4.19.0).
         accessibilityCustomActions = [
@@ -1331,10 +1578,7 @@ final class ChatBubbleView: UIView {
     /// The solid circle, as on the website: the owner's color, a little lighter
     /// at the top left, with the speech bubble in the icon color.
     private func addSolid() {
-        layer.shadowColor = tint.cgColor
-        layer.shadowOpacity = 0.3
-        layer.shadowRadius = 8
-        layer.shadowOffset = CGSize(width: 0, height: 4)
+        addShadow(color: tint, opacity: 0.3, radius: 8)
         let circle = CAGradientLayer()
         circle.frame = bounds
         circle.cornerRadius = size / 2
@@ -1346,10 +1590,53 @@ final class ChatBubbleView: UIView {
         let light = UIColor(red: r * 0.55 + 0.45, green: g * 0.55 + 0.45, blue: b * 0.55 + 0.45, alpha: 1)
         circle.colors = [light.cgColor, tint.cgColor]
         layer.addSublayer(circle)
+        face = circle
+        layer.addSublayer(makeGlyph())
+        if label != nil { addSubview(labelView) }
+    }
+
+    /// The shadow under the bubble, drawn only OUTSIDE its edge (as a web
+    /// page's box shadow is), so none of it shows in the gaps cut out of the
+    /// bubble (4.20.0).
+    private func addShadow(color: UIColor, opacity: Float, radius: CGFloat) {
+        let shape = UIBezierPath(roundedRect: bounds, cornerRadius: size / 2)
+        let shadow = CALayer()
+        shadow.frame = bounds
+        shadow.shadowColor = color.cgColor
+        shadow.shadowOpacity = opacity
+        shadow.shadowRadius = radius
+        shadow.shadowOffset = CGSize(width: 0, height: 4)
+        shadow.shadowPath = shape.cgPath
+        let outside = UIBezierPath(rect: bounds.insetBy(dx: -4 * radius, dy: -4 * radius))
+        outside.append(shape)
+        let mask = CAShapeLayer()
+        mask.fillRule = .evenOdd
+        mask.path = outside.cgPath
+        shadow.mask = mask
+        layer.addSublayer(shadow)
+    }
+
+    /// The speech bubble, and the place of the words beside it.
+    private func makeGlyph() -> CAShapeLayer {
         let glyph = CAShapeLayer()
-        glyph.path = Self.speechBubble(in: size).cgPath
         glyph.fillColor = ink.cgColor
-        layer.addSublayer(glyph)
+        guard label != nil else {
+            glyph.path = Self.speechBubble(in: size).cgPath
+            return glyph
+        }
+        let m = ChatRules.labelMetrics(size: Double(size))
+        let icon = CGFloat(m.icon)
+        let before = CGFloat(m.leading + m.icon + m.gap)
+        let after = CGFloat(m.trailing)
+        // Arabic reads from the right: the icon is on that side.
+        let iconX = rightToLeft ? width - CGFloat(m.leading) - icon : CGFloat(m.leading)
+        glyph.path = Self.speechBubble(box: icon, at: CGPoint(x: iconX, y: (size - icon) / 2)).cgPath
+        labelView.frame = CGRect(x: rightToLeft ? after : before, y: 0, width: width - before - after, height: size)
+        labelView.textColor = ink
+        labelView.textAlignment = rightToLeft ? .right : .left
+        labelView.lineBreakMode = .byTruncatingTail
+        labelView.isAccessibilityElement = false
+        return glyph
     }
 
     /// The "Glass" style: the screen shows through a blue-tinted glass circle
@@ -1357,10 +1644,7 @@ final class ChatBubbleView: UIView {
     /// glass before), with the white speech bubble on top.
     private func addGlass() {
         backgroundColor = .clear
-        layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.18
-        layer.shadowRadius = 10
-        layer.shadowOffset = CGSize(width: 0, height: 4)
+        addShadow(color: .black, opacity: 0.18, radius: 10)
 
         let effect: UIVisualEffectView
         // Liquid Glass needs the iOS 26 SDK (Xcode 26, Swift 6.2): an app built
@@ -1382,10 +1666,8 @@ final class ChatBubbleView: UIView {
         effect.frame = bounds
         addSubview(effect)
 
-        let glyph = CAShapeLayer()
-        glyph.path = Self.speechBubble(in: size).cgPath
-        glyph.fillColor = ink.cgColor
-        effect.contentView.layer.addSublayer(glyph)
+        effect.contentView.layer.addSublayer(makeGlyph())
+        if label != nil { effect.contentView.addSubview(labelView) }
     }
 
     /// Frosted glass, tinted with the circle's color, with a fine white edge:
@@ -1406,9 +1688,13 @@ final class ChatBubbleView: UIView {
     /// The website bubble's speech bubble (public/chat.js, a 24-point drawing)
     /// filling 60% of the circle.
     static func speechBubble(in size: CGFloat) -> UIBezierPath {
-        let scale = size * 0.6 / 24
-        let inset = size * 0.2
-        let p = { (x: CGFloat, y: CGFloat) in CGPoint(x: inset + x * scale, y: inset + y * scale) }
+        speechBubble(box: size * 0.6, at: CGPoint(x: size * 0.2, y: size * 0.2))
+    }
+
+    /// The same drawing in a square of `box` points at `origin`.
+    static func speechBubble(box: CGFloat, at origin: CGPoint) -> UIBezierPath {
+        let scale = box / 24
+        let p = { (x: CGFloat, y: CGFloat) in CGPoint(x: origin.x + x * scale, y: origin.y + y * scale) }
         let path = UIBezierPath()
         path.move(to: p(12, 2.5))
         path.addCurve(to: p(21.5, 11.25), controlPoint1: p(17.25, 2.5), controlPoint2: p(21.5, 6.4))
@@ -1427,19 +1713,62 @@ final class ChatBubbleView: UIView {
             pill.text = text
             let height = CGFloat(badge.pillHeight)
             let offset = CGFloat(badge.pillOffset)
-            let width = max(height, ceil(pill.intrinsicContentSize.width) + 2 * CGFloat(badge.pillPadding))
-            pill.frame = CGRect(x: size + offset - width, y: -offset, width: width, height: height)
+            let across = max(height, ceil(pill.intrinsicContentSize.width) + 2 * CGFloat(badge.pillPadding))
+            pillPlace = CGRect(x: width + offset - across, y: -offset, width: across, height: height)
+            pill.frame = pillPlace.insetBy(dx: CGFloat(badge.border), dy: CGFloat(badge.border))
             pill.isHidden = false
-            dotDue = false
             accessibilityLabel = words.unread(unread)
         } else {
             pill.isHidden = true
-            dotDue = online
-            accessibilityLabel = words.chat
+            accessibilityLabel = label ?? words.chat
         }
-        // The X sits where the green dot does (4.19.0).
-        dot.isHidden = !dotDue || isHideMode
+        // The green dot also beside the red number (4.20.0): somebody who has
+        // not opened the chat yet sees that someone is there.
+        dotDue = online
+        showDot()
         accessibilityValue = nil
+    }
+
+    /// The red number's whole place, the gap around it included.
+    private var pillPlace: CGRect = .zero
+    /// The green dot's.
+    private var dotPlace: CGRect {
+        CGRect(x: -badge.dotOffset, y: -badge.dotOffset, width: badge.dot, height: badge.dot)
+    }
+
+    /// The green dot, unless the X sits in its corner (4.19.0).
+    private func showDot() {
+        dot.isHidden = !dotDue || isHideMode
+        cutGaps()
+    }
+
+    /// The places cut out of the bubble right now, for the number and the dot
+    /// that show.
+    var gaps: [CGRect] {
+        (pill.isHidden ? [] : [pillPlace]) + (dot.isHidden ? [] : [dotPlace])
+    }
+
+    /// A see-through gap around the red number and the green dot (4.20.0):
+    /// their whole place is cut out of the bubble, so the app's page shows
+    /// there, whatever its color. It was a white ring before.
+    private func cutGaps() {
+        guard let face else { return }
+        let gaps = gaps
+        guard !gaps.isEmpty else {
+            face.mask = nil
+            return
+        }
+        // Everything but the gaps; the frame reaches past them, and the
+        // bubble's own rounded edge ends the rest.
+        let path = UIBezierPath(rect: bounds.insetBy(dx: -size, dy: -size))
+        for gap in gaps { path.append(UIBezierPath(roundedRect: gap, cornerRadius: gap.height / 2)) }
+        let mask = face.mask as? CAShapeLayer ?? CAShapeLayer()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        mask.fillRule = .evenOdd
+        mask.path = path.cgPath
+        face.mask = mask
+        CATransaction.commit()
     }
 
     /// In the owner's corner, or where the person left it, kept inside the window.
@@ -1470,7 +1799,17 @@ final class ChatBubbleView: UIView {
     /// Where the bubble is now, as distance from the right and bottom edges.
     private var currentOffset: CGPoint {
         guard let window = superview else { return .zero }
-        return CGPoint(x: window.bounds.width - frame.maxX, y: window.bounds.height - frame.maxY)
+        let pastCircle = onRight ? 0 : width - size
+        return CGPoint(x: window.bounds.width - frame.maxX + pastCircle, y: window.bounds.height - frame.maxY)
+    }
+
+    /// The side move(to:) last hung the bubble on.
+    private var onRight = true
+
+    /// Whether the bubble hangs on its circle's right edge (ChatRules.hangsRight).
+    private func hangsRight(_ point: CGPoint) -> Bool {
+        guard width > size, let window = superview else { return true }
+        return dragHangsRight ?? ChatRules.hangsRight(x: Double(point.x), size: Double(size), window: Double(window.bounds.width))
     }
 
     private func clamp(_ point: CGPoint) -> CGPoint {
@@ -1478,7 +1817,14 @@ final class ChatBubbleView: UIView {
         let insets = window.safeAreaInsets
         let bounds = window.bounds
         return CGPoint(
-            x: max(insets.right + 8, min(bounds.width - size - insets.left - 8, point.x)),
+            x: CGFloat(ChatRules.clampedX(
+                Double(point.x),
+                size: Double(size),
+                width: Double(width),
+                window: Double(bounds.width),
+                insets: (Double(insets.left), Double(insets.right)),
+                hangsRight: hangsRight(point)
+            )),
             y: CGFloat(ChatRules.clampedBottom(
                 Double(point.y),
                 size: Double(size),
@@ -1492,10 +1838,11 @@ final class ChatBubbleView: UIView {
     private func move(to point: CGPoint) {
         guard let window = superview else { return }
         let next = clamp(point)
+        onRight = hangsRight(point)
         frame = CGRect(
-            x: window.bounds.width - next.x - size,
+            x: window.bounds.width - next.x - (onRight ? width : size),
             y: window.bounds.height - next.y - size,
-            width: size,
+            width: width,
             height: size
         )
     }
@@ -1519,7 +1866,8 @@ final class ChatBubbleView: UIView {
         wiggleEnds = now + ChatRules.wiggleDuration
         let curve = ChatRules.wiggleCurve()
         let turn = CAKeyframeAnimation(keyPath: "transform.rotation.z")
-        turn.values = curve.angles.map { $0 * Double.pi / 180 }
+        let share = ChatRules.turnShare(size: Double(self.size), width: Double(width))
+        turn.values = curve.angles.map { $0 * share * Double.pi / 180 }
         turn.calculationMode = .linear
         let size = CAKeyframeAnimation(keyPath: "transform.scale")
         size.values = curve.scales
@@ -1575,12 +1923,13 @@ final class ChatBubbleView: UIView {
         isHideMode = true
         stopWiggle()
         hideBadge.isHidden = false
-        dot.isHidden = true
+        showDot()
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         if !reduceMotion {
             let rock = CABasicAnimation(keyPath: "transform.rotation.z")
-            rock.fromValue = -ChatRules.jiggleDegrees * Double.pi / 180
-            rock.toValue = ChatRules.jiggleDegrees * Double.pi / 180
+            let degrees = ChatRules.jiggleDegrees * ChatRules.turnShare(size: Double(size), width: Double(width))
+            rock.fromValue = -degrees * Double.pi / 180
+            rock.toValue = degrees * Double.pi / 180
             rock.duration = ChatRules.jiggleSwing
             rock.autoreverses = true
             rock.repeatCount = .infinity
@@ -1602,7 +1951,7 @@ final class ChatBubbleView: UIView {
         NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(hideModeTimedOut), object: nil)
         layer.removeAnimation(forKey: Self.jiggleKey)
         hideBadge.isHidden = true
-        dot.isHidden = !dotDue
+        showDot()
         if let hideWatcher { hideWatcher.view?.removeGestureRecognizer(hideWatcher) }
         hideWatcher = nil
     }
@@ -1645,6 +1994,7 @@ final class ChatBubbleView: UIView {
             isDragging = true
             stopWiggle()
             dragStart = currentOffset
+            dragHangsRight = hangsRight(dragStart)
             autoresizingMask = [.flexibleLeftMargin, .flexibleTopMargin]
         case .changed:
             let moved = gesture.translation(in: superview)
@@ -1653,12 +2003,29 @@ final class ChatBubbleView: UIView {
             move(to: next)
         case .ended, .cancelled:
             isDragging = false
+            settle()
             saveOffset()
         case .failed:
             isDragging = false
+            dragHangsRight = nil
         default:
             break
         }
+    }
+
+    /// Let go: a bubble with words hangs on the circle at the end nearer to
+    /// the window's edge from now on (ChatRules.settledX). It does not move.
+    private func settle() {
+        guard let side = dragHangsRight, let window = superview, let at = dragged else {
+            dragHangsRight = nil
+            return
+        }
+        dragHangsRight = nil
+        dragged = CGPoint(
+            x: CGFloat(ChatRules.settledX(Double(at.x), size: Double(size), width: Double(width), window: Double(window.bounds.width), hangsRight: side)),
+            y: at.y
+        )
+        place()
     }
 
     // The same JSON the React Native bubble keeps: {"x":..,"y":..}.
@@ -1707,81 +2074,90 @@ final class ChatHideWatcher: UIGestureRecognizer {
     override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
 }
 
-// MARK: - The chat screen
+// MARK: - The chat page
 
-/// Affiliateo's hosted chat page, in a sheet that slides up over the app
-/// (4.15.0; LiveChat.presentChat sets it up). Its own header has the close
-/// button; links the business sends open in the browser when the person taps
-/// them. Only this app's own chat page loads in it (4.15.4, review S18).
-final class ChatViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
+/// Affiliateo's hosted chat page in its web view (4.20.0: kept apart from the
+/// sheet that shows it). It is made ahead while the bubble is on screen, or by
+/// the tap; the sheet borrows it, and it stays after the sheet closes, so the
+/// chat opens at once. LiveChat decides how long it serves.
+///
+/// Only this app's own chat page loads and speaks in it (4.15.4, review S18).
+@MainActor
+final class ChatPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     static let bridgeName = "affiliateoChat"
+
+    /// What the page was made with.
+    let key: ChatRules.PageKey
+    let madeAt = Date()
+    let web: WKWebView
+    let background: UIColor
+    /// The thread's key it was opened with, or has handed over since.
+    private(set) var token: String?
+    /// The page has said it is drawn and listening.
+    private(set) var ready = false {
+        didSet {
+            // Clear until then, so the sheet's spinner shows through.
+            web.backgroundColor = ready ? background : .clear
+            web.scrollView.backgroundColor = web.backgroundColor
+            onReady?(ready)
+        }
+    }
+    /// True while a sheet shows it.
+    private(set) var shown = false
 
     var onToken: ((String) -> Void)?
     var onRead: (() -> Void)?
-    var onClosed: (() -> Void)?
+    /// The page's close button.
+    var onClose: (() -> Void)?
+    var onReady: ((Bool) -> Void)?
+    /// It failed to load, or iOS ended it, with nobody looking.
+    var onLost: ((ChatPage) -> Void)?
 
     private var url: URL
-    private let apiUrl: String
-    /// The app this sheet was opened for: only its chat page loads and speaks.
-    private let appId: String
-    private let dark: Bool
-    private let inspectable: Bool
-    private var webView: WKWebView?
-    private var finished = false
 
-    init(url: URL, apiUrl: String, appId: String, dark: Bool, inspectable: Bool) {
+    init(url: URL, key: ChatRules.PageKey, token: String?, inspectable: Bool) {
         self.url = url
-        self.apiUrl = apiUrl
-        self.appId = appId
-        self.dark = dark
-        self.inspectable = inspectable
-        super.init(nibName: nil, bundle: nil)
-        modalPresentationStyle = .pageSheet
-        overrideUserInterfaceStyle = dark ? .dark : .light
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
-
-    override var preferredStatusBarStyle: UIStatusBarStyle { dark ? .lightContent : .darkContent }
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        let background = dark ? UIColor(red: 0x11 / 255, green: 0x12 / 255, blue: 0x14 / 255, alpha: 1) : .white
-        view.backgroundColor = background
-
+        self.key = key
+        self.token = token
+        background = key.dark ? UIColor(red: 0x11 / 255, green: 0x12 / 255, blue: 0x14 / 255, alpha: 1) : .white
         let configuration = WKWebViewConfiguration()
-        // A private store for this screen only (4.15.1): the page's own copy of
+        // A private store for this page only (4.15.1): the page's own copy of
         // the key and its message cache never reach the disk, so nothing is
         // left after a sign-out. The key lives in the Keychain and goes with
-        // logout(); the page loads from the server each time.
+        // logout(), and so does the page.
         configuration.websiteDataStore = .nonPersistent()
-        configuration.userContentController.add(WeakScriptHandler(self), name: Self.bridgeName)
-        let web = WKWebView(frame: .zero, configuration: configuration)
+        web = WKWebView(frame: .zero, configuration: configuration)
+        super.init()
+        web.configuration.userContentController.add(WeakScriptHandler(self), name: Self.bridgeName)
         web.navigationDelegate = self
         web.uiDelegate = self
+        web.overrideUserInterfaceStyle = key.dark ? .dark : .light
         web.isOpaque = false
-        web.backgroundColor = background
-        web.scrollView.backgroundColor = background
+        web.backgroundColor = .clear
+        web.scrollView.backgroundColor = .clear
         web.scrollView.contentInsetAdjustmentBehavior = .never
         if #available(iOS 16.4, *) { web.isInspectable = inspectable }
-        web.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(web)
-        NSLayoutConstraint.activate([
-            web.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
-            web.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
-            web.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            // The page sits above the keyboard, so its message box stays in sight.
-            web.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
-        ])
-        webView = web
+        load()
+    }
+
+    private func load() {
+        if ready { ready = false }
         web.load(URLRequest(url: url))
         url = ChatRules.withoutFresh(url)
     }
 
-    override func viewDidDisappear(_ animated: Bool) {
-        super.viewDidDisappear(animated)
-        if isBeingDismissed || presentingViewController == nil { finish() }
+    /// The sheet with the page is on its way up (true) or gone (false).
+    func setShown(_ value: Bool) {
+        guard shown != value else { return }
+        shown = value
+        if !value { web.endEditing(true) }
+        tellHost()
+    }
+
+    /// Nothing happens while the page is still loading: it is told again when
+    /// it says it is ready.
+    private func tellHost() {
+        web.evaluateJavaScript(ChatRules.hostScript(open: shown)) { _, _ in }
     }
 
     fileprivate func received(_ message: WKScriptMessage) {
@@ -1789,24 +2165,70 @@ final class ChatViewController: UIViewController, WKNavigationDelegate, WKUIDele
         // and never another app's chat page (4.15.4, review S18), whose key
         // would replace this person's.
         guard message.frameInfo.isMainFrame,
-              let host = URL(string: apiUrl)?.host,
+              let host = URL(string: key.apiUrl)?.host,
               message.frameInfo.securityOrigin.host == host,
               let page = message.frameInfo.request.url,
-              ChatRules.isChatPage(page, apiUrl: apiUrl, appId: appId)
+              ChatRules.isChatPage(page, apiUrl: key.apiUrl, appId: key.appId)
         else { return }
         switch ChatRules.parseHostMessage(message.body) {
-        case .token(let token): onToken?(token)
+        case .ready:
+            ready = true
+            tellHost()
+        case .token(let token):
+            self.token = token
+            onToken?(token)
         case .read: onRead?()
-        case .close: dismiss(animated: true)
+        case .close: onClose?()
         default: break
         }
     }
 
-    private func finish() {
-        guard !finished else { return }
-        finished = true
-        webView?.configuration.userContentController.removeScriptMessageHandler(forName: Self.bridgeName)
-        onClosed?()
+    /// The page could not load. On screen it is tried again every few
+    /// seconds, the spinner showing; out of sight it is let go.
+    private func failed(_ error: Error) {
+        let code = (error as NSError).code
+        // A load replaced by another, or a link the rules below kept out.
+        if (error as NSError).domain == NSURLErrorDomain, code == NSURLErrorCancelled { return }
+        if (error as NSError).domain == "WebKitErrorDomain", code == 102 { return }
+        loadFailed()
+    }
+
+    private func loadFailed() {
+        guard !ready else { return }
+        guard shown else {
+            onLost?(self)
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + ChatRules.pageRetryAfter) { [weak self] in
+            guard let self, !self.ready else { return }
+            if self.shown { self.load() } else { self.onLost?(self) }
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        failed(error)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        failed(error)
+    }
+
+    /// The server answered with something other than the page. Nobody sees a
+    /// page loaded ahead, so that one is let go whatever the answer is.
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationResponse: WKNavigationResponse,
+        decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+    ) {
+        guard navigationResponse.isForMainFrame,
+              let status = (navigationResponse.response as? HTTPURLResponse)?.statusCode, status >= 400,
+              ChatRules.pageFailed(status: status) || !shown
+        else {
+            decisionHandler(.allow)
+            return
+        }
+        decisionHandler(.cancel)
+        loadFailed()
     }
 
     // MARK: Navigation
@@ -1859,15 +2281,16 @@ final class ChatViewController: UIViewController, WKNavigationDelegate, WKUIDele
             to: target,
             frame: frame,
             tapped: action.navigationType == .linkActivated,
-            apiUrl: apiUrl,
-            appId: appId
+            apiUrl: key.apiUrl,
+            appId: key.appId
         )
     }
 
-    /// iOS ended the page's process (memory pressure): load it again, without
-    /// `fresh=1`. The page keeps the thread's token in its own storage too.
+    /// iOS ended the page's process (memory pressure): on screen it is loaded
+    /// again, without `fresh=1` (the page keeps the thread's token in its own
+    /// storage too); out of sight it is let go.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        webView.load(URLRequest(url: url))
+        if shown { load() } else { onLost?(self) }
     }
 
     private func openOutside(_ target: URL) {
@@ -1876,12 +2299,87 @@ final class ChatViewController: UIViewController, WKNavigationDelegate, WKUIDele
     }
 }
 
-/// WKUserContentController keeps its handlers alive; this one does not keep
-/// the screen alive with it.
-private final class WeakScriptHandler: NSObject, WKScriptMessageHandler {
-    private weak var target: ChatViewController?
+// MARK: - The chat screen
 
-    init(_ target: ChatViewController) {
+/// The chat page in a sheet that slides up over the app (4.15.0;
+/// LiveChat.presentChat sets it up). The page's own header has the close
+/// button; links the business sends open in the browser when the person taps
+/// them. Until the page is ready the system's spinner shows, never a blank
+/// sheet (4.20.0).
+final class ChatViewController: UIViewController {
+    var onClosed: (() -> Void)?
+
+    let page: ChatPage
+    private let spinner = UIActivityIndicatorView(style: .medium)
+    private var finished = false
+
+    init(page: ChatPage) {
+        self.page = page
+        super.init(nibName: nil, bundle: nil)
+        modalPresentationStyle = .pageSheet
+        overrideUserInterfaceStyle = page.key.dark ? .dark : .light
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override var preferredStatusBarStyle: UIStatusBarStyle { page.key.dark ? .lightContent : .darkContent }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = page.background
+
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(spinner)
+        let web = page.web
+        web.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(web)
+        NSLayoutConstraint.activate([
+            spinner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            web.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            web.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+            web.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            // The page sits above the keyboard, so its message box stays in sight.
+            web.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+        ])
+        showSpinner(!page.ready)
+        page.onReady = { [weak self] ready in self?.showSpinner(!ready) }
+        page.onClose = { [weak self] in self?.dismiss(animated: true) }
+    }
+
+    private func showSpinner(_ show: Bool) {
+        if show { spinner.startAnimating() } else { spinner.stopAnimating() }
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        page.setShown(true)
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if isBeingDismissed || presentingViewController == nil { finish() }
+    }
+
+    /// The sheet is gone: it gives the page back.
+    private func finish() {
+        guard !finished else { return }
+        finished = true
+        page.setShown(false)
+        page.onReady = nil
+        page.onClose = nil
+        page.web.removeFromSuperview()
+        onClosed?()
+    }
+}
+
+/// WKUserContentController keeps its handlers alive; this one does not keep
+/// the page alive with it.
+private final class WeakScriptHandler: NSObject, WKScriptMessageHandler {
+    private weak var target: ChatPage?
+
+    init(_ target: ChatPage) {
         self.target = target
     }
 

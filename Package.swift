@@ -1,9 +1,26 @@
 // swift-tools-version: 5.9
 //
-// SDK version: 4.19.0
+// SDK version: 4.20.0
 // Swift Package Manager resolves the actual version from git tags, not
 // from this file. The marker above documents the current source state
 // so casual readers don't have to cross-reference the latest tag.
+// 4.20.0: the chat opens at once, and the bubble can say "Chat with us".
+//   - Once the bubble has been on screen for a second and a half, the chat
+//     page is loaded ahead, out of sight, and the same page is kept after the
+//     chat closes (30 minutes at most; never past a sign-out, a switch of
+//     person or a change of the owner's words). Not in Low Power Mode, and not
+//     while opted out. openChat() goes by the answer at hand and asks the
+//     server behind it. Until the page is ready a spinner shows, and a page
+//     that could not load is tried again while the chat is open.
+//   - Words on the bubble, from the dashboard (config `bubble.label` and
+//     `bubble.labels` per language) or the app's own code
+//     (Affiliateo.setChatBubbleLabel(_:)), until the person opens the chat
+//     once on this phone (affiliateo_chat_opened_<appId>); then the circle.
+//   - The green dot also shows beside the red number, and both sit in a
+//     see-through gap cut out of the bubble instead of a white ring.
+//   - The phone tells the server once that the bubble was seen (POST
+//     /api/live-chat/reach: app, device id, visitor id), for the count in the
+//     dashboard's Live Chat settings. Not while opted out.
 // 4.19.0: hold to hide the chat bubble.
 //   - Held still for a second, the bubble does not open the chat: it rocks
 //     like the Affiliateo app's cards in edit mode (2.5 degrees, 0.13 s a

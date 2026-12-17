@@ -489,7 +489,7 @@ public final class AffiliateoManager: ObservableObject {
                 // (4.17.0): the server sends a reply only to the phone
                 // registered for the person the thread belongs to.
                 #if os(iOS)
-                LiveChat.shared.syncPush()
+                LiveChat.shared.personKnown()
                 #endif
             } else if let hash, hash != self.emailHash {
                 self.setEmailHash(hash)
@@ -1407,6 +1407,23 @@ public enum Affiliateo {
         #if os(iOS)
         let every = ChatRules.wiggleOverride(seconds)
         Task { @MainActor in LiveChat.shared.setWiggle(every) }
+        #endif
+    }
+
+    /// Your own words on the chat bubble (4.20.0), over the "Words on the
+    /// bubble" setting in your dashboard's Live Chat settings: up to 24
+    /// characters, in your app's own language. An empty text shows none (the
+    /// round bubble); `nil` follows the dashboard.
+    ///
+    /// They show beside the chat icon until the person opens the chat once on
+    /// this phone. From then on the bubble is the circle.
+    ///
+    /// ```swift
+    /// Affiliateo.setChatBubbleLabel(String(localized: "Ask us"))
+    /// ```
+    public static func setChatBubbleLabel(_ text: String?) {
+        #if os(iOS)
+        Task { @MainActor in LiveChat.shared.setLabel(text) }
         #endif
     }
 

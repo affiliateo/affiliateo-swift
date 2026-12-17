@@ -74,6 +74,11 @@ enum ChatRules {
         /// Seconds between two wiggles of the bubble (4.17.0); 0 is off, and
         /// so is a server from before the wiggle.
         var wiggleSeconds = 0
+        /// Words beside the icon until the chat is first opened on this phone
+        /// (4.20.0): for every language without words of its own; nil for none.
+        var label: String? = nil
+        /// Those words by two-letter language.
+        var labels: [String: String] = [:]
 
         static let standard = Bubble()
     }
@@ -180,6 +185,10 @@ enum ChatRules {
         if let color = b["color"] as? String, rgb(color) != nil { bubble.color = color }
         if let color = b["icon_color"] as? String, rgb(color) != nil { bubble.iconColor = color }
         bubble.wiggleSeconds = wiggleSeconds(b["wiggle_seconds"])
+        bubble.label = labelText(b["label"] as? String)
+        for (language, text) in b["labels"] as? [String: Any] ?? [:] {
+            if let text = labelText(text as? String) { bubble.labels[String(language.lowercased().prefix(2))] = text }
+        }
         return bubble
     }
 
@@ -378,7 +387,10 @@ enum ChatRules {
     /// opted out of tracking; the token goes in only when there is one.
     /// Without one, `fresh=1` tells the page to drop a token it kept itself
     /// (the last person's, after a sign-out) and start a new thread.
-    static func chatURL(env: Env, token: String?, platform: String, language: String, theme: String?, sendColor: String? = nil, placeholder: String? = nil) -> URL? {
+    /// `warm` (4.20.0): the page is loaded ahead, out of sight, so it marks
+    /// nothing as read and keeps no live socket until hostScript(open:) says
+    /// it is on screen.
+    static func chatURL(env: Env, token: String?, platform: String, language: String, theme: String?, sendColor: String? = nil, placeholder: String? = nil, warm: Bool = false) -> URL? {
         // sheet=1: the page slides up as a sheet (4.15.0) and keeps room for its handle.
         var fragment = ["p=\(platform)", "close=1", "sheet=1"]
         func add(_ key: String, _ value: String?) {
@@ -397,6 +409,7 @@ enum ChatRules {
         if let sendColor { add("sc", sendColor) }
         // The message box text the app's own code set, in its own language.
         if let placeholder { add("ph", placeholder) }
+        if warm { fragment.append("warm=1") }
         return URL(string: "\(base(env.apiUrl))/embed/chat/\(encode(env.appId))?lang=\(encode(language))#\(fragment.joined(separator: "&"))")
     }
 
@@ -525,6 +538,9 @@ enum ChatRules {
 
     /// The red number and the green dot for a circle of `size` points, scaled
     /// from the 56-point bubble's (the website's badgeMetrics; the same numbers).
+    /// `border` was their white ring; since 4.20.0 it is a gap: they are drawn
+    /// smaller by that much on each side, and their whole place is cut out of
+    /// the bubble, so the app's page shows through around them.
     struct BadgeMetrics: Equatable {
         let pillHeight: Double
         let pillFont: Double
@@ -552,6 +568,182 @@ enum ChatRules {
     static func badgeText(_ unread: Int) -> String? {
         guard unread > 0 else { return nil }
         return unread > 9 ? "9+" : String(unread)
+    }
+
+    // MARK: Words on the bubble (4.20.0)
+    //
+    // "Chat with us" beside the icon until the person opens the chat once on
+    // this phone; then the bubble is the circle for good. The website's
+    // bubble and the other SDKs do the same (KEEP IN STEP).
+
+    /// The longest the words on the bubble may be, in characters.
+    static let labelLimit = 24
+
+    /// Where the phone remembers that the chat was opened once.
+    static func openedKey(_ appId: String) -> String { "affiliateo_chat_opened_\(appId)" }
+
+    /// Words as the bubble can show them: on one line, trimmed, at most
+    /// `labelLimit` characters; nil when nothing is left.
+    static func labelText(_ text: String?) -> String? {
+        let line = (text ?? "").split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        let cut = String(line.prefix(labelLimit)).trimmingCharacters(in: .whitespaces)
+        return cut.isEmpty ? nil : cut
+    }
+
+    /// What the bubble says: nothing once the chat was opened on this phone;
+    /// else the app's own words (`own`: nil leaves it to the dashboard, empty
+    /// is none), else the dashboard's in the person's language, else the
+    /// dashboard's.
+    static func bubbleLabel(own: String?, bubble: Bubble, language: String, opened: Bool) -> String? {
+        guard !opened else { return nil }
+        if let own { return labelText(own) }
+        return bubble.labels[String(language.lowercased().prefix(2))] ?? bubble.label
+    }
+
+    /// The bubble with words, from the circle's size: the same height, the
+    /// icon, then the words.
+    struct LabelMetrics: Equatable {
+        let icon: Double
+        let leading: Double
+        let gap: Double
+        let font: Double
+        let trailing: Double
+        /// Everything but the words.
+        var around: Double { leading + icon + gap + trailing }
+    }
+
+    static func labelMetrics(size: Double) -> LabelMetrics {
+        LabelMetrics(icon: 0.46 * size, leading: 0.29 * size, gap: 0.14 * size, font: 0.2857 * size, trailing: 0.36 * size)
+    }
+
+    /// The bubble's width with words `text` points wide, in a window
+    /// `window` points wide with `margin` kept free on both sides.
+    static func labelWidth(size: Double, text: Double, window: Double, margin: Double = 20) -> Double {
+        max(size, min(window - 2 * margin, (labelMetrics(size: size).around + text).rounded(.up)))
+    }
+
+    /// The place kept is always the CIRCLE's (its distance from the right and
+    /// bottom edges), so a bubble with words hangs on that circle: from its
+    /// right edge to the left when the circle is in the window's right half,
+    /// else from its left edge to the right.
+    static func hangsRight(x: Double, size: Double, window: Double) -> Bool {
+        window - x - size / 2 >= window / 2
+    }
+
+    /// The circle's distance from the right edge with the whole bubble kept
+    /// `gap` inside the window and its safe area.
+    static func clampedX(
+        _ x: Double,
+        size: Double,
+        width: Double,
+        window: Double,
+        insets: (left: Double, right: Double),
+        hangsRight: Bool,
+        gap: Double = 8
+    ) -> Double {
+        let extra = width - size
+        let lowest = insets.right + gap + (hangsRight ? 0 : extra)
+        let highest = window - size - insets.left - gap - (hangsRight ? extra : 0)
+        return max(lowest, min(highest, x))
+    }
+
+    /// Where the circle is once a dragged bubble is let go: the side is
+    /// picked again by the middle of the whole bubble, and the circle is that
+    /// end of it.
+    static func settledX(_ x: Double, size: Double, width: Double, window: Double, hangsRight: Bool) -> Double {
+        let extra = width - size
+        let left = window - x - size - (hangsRight ? extra : 0)
+        let right = left + width / 2 >= window / 2
+        if right == hangsRight { return x }
+        return right ? x - extra : x + extra
+    }
+
+    /// How much of the wiggle's angle (and of the hide mode's rocking) a
+    /// bubble with words takes, so its ends do not swing further than a
+    /// circle's edge does.
+    static func turnShare(size: Double, width: Double) -> Double {
+        width > size ? size / width : 1
+    }
+
+    // MARK: The chat page, loaded ahead and kept (4.20.0)
+
+    /// How long the bubble has been on screen, with the app in front, before
+    /// the chat page is loaded ahead and the person counts as having seen it.
+    static let lookoutAfter: TimeInterval = 1.5
+    /// How long a page is kept for the next open.
+    static let pageMaxAge: TimeInterval = 30 * 60
+    /// A page that is still not ready after this long is made again.
+    static let pageStuckAfter: TimeInterval = 20
+    /// How long a page that failed to load waits for its next try while the
+    /// chat is on screen.
+    static let pageRetryAfter: TimeInterval = 3
+
+    /// The server could not give the page right now, so it is worth another
+    /// try. Any other answer (Cloudflare checking the visitor, "not found") is
+    /// shown as it is.
+    static func pageFailed(status: Int) -> Bool {
+        status >= 500 || status == 408 || status == 429
+    }
+
+    /// Everything a chat page was made with besides the thread's key. A kept
+    /// page is used only while all of it is still so.
+    struct PageKey: Equatable {
+        var apiUrl: String
+        var appId: String
+        var deviceId: String?
+        var visitorId: String?
+        var userId: String?
+        var optedOut: Bool
+        /// ChatSignOuts.current: a page never outlives a sign-out.
+        var signOuts: Int
+        var dark: Bool
+        var language: String
+        var sendColor: String?
+        var placeholder: String?
+        /// The owner's words and colors (configFacts).
+        var facts: String?
+    }
+
+    /// Whether a kept page still serves: nothing it was made with changed,
+    /// the thread's key is the one it has, it is not too old, and it did not
+    /// get stuck while loading.
+    static func keepsPage(made: PageKey, wanted: PageKey, pageToken: String?, storedToken: String?, ready: Bool, age: TimeInterval) -> Bool {
+        made == wanted && pageToken == storedToken && age >= 0 && age < pageMaxAge && (ready || age < pageStuckAfter)
+    }
+
+    /// What the server says about the chat itself, as one comparable text:
+    /// the config without who is online, which changes all day and is not
+    /// part of the page.
+    static func configFacts(_ data: Data?) -> String? {
+        guard let data, var json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        json["online"] = nil
+        json["show_bubble"] = nil
+        return (try? JSONSerialization.data(withJSONObject: json, options: [.sortedKeys])).flatMap { String(data: $0, encoding: .utf8) }
+    }
+
+    /// Tells the page whether it is on screen.
+    static func hostScript(open: Bool) -> String {
+        "window.__affiliateoChatOpen=\(open);window.dispatchEvent(new Event('affiliateo-chat-host'))"
+    }
+
+    // MARK: Who sees the bubble (4.20.0)
+
+    /// Where the phone remembers that the server counted this install as
+    /// having seen the bubble.
+    static func seenKey(_ appId: String) -> String { "affiliateo_chat_seen_\(appId)" }
+
+    static func reachURL(apiUrl: String) -> URL? {
+        URL(string: "\(base(apiUrl))/api/live-chat/reach")
+    }
+
+    /// The JSON of POST /api/live-chat/reach, or nil while there is nobody to
+    /// count: opted out, or no device id. Opening the chat and writing are
+    /// counted by the chat page itself.
+    static func seenBody(env: Env) -> [String: Any]? {
+        guard !env.optedOut, let person = env.deviceId, !person.isEmpty else { return nil }
+        var body: [String: Any] = ["app": env.appId, "step": "seen", "person": person, "platform": "ios"]
+        if let visitorId = env.visitorId, !visitorId.isEmpty { body["visitor_id"] = visitorId }
+        return body
     }
 
     // MARK: The bubble's words (4.15.2)

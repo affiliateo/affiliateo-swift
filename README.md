@@ -260,6 +260,9 @@ Affiliateo.setChatPlaceholder(String(localized: "Ask us anything"))
 
 // Your own time between two wiggles of the bubble (4.17.0): 3 seconds at least, 0 or nil for off
 Affiliateo.setChatBubbleWiggle(seconds: 20)
+
+// Your own words on the bubble (4.20.0): 24 characters at most, "" for none, nil for the dashboard's
+Affiliateo.setChatBubbleLabel(String(localized: "Ask us"))
 ```
 
 - Nothing shows until your code calls `showChatBubble()` or `openChat()`, so
@@ -297,6 +300,17 @@ Affiliateo.setChatBubbleWiggle(seconds: 20)
   own code with `setChatBubbleWiggle(seconds:)`, which wins. It wiggles only
   while it is on screen, the chat is closed, the app is in front and nobody is
   dragging it, and never with Reduce Motion on.
+- The bubble can say a few words beside its icon, "Chat with us" (4.20.0):
+  switch on **Words on the bubble** in the Live Chat settings of your
+  dashboard, or pass your own with `setChatBubbleLabel(_:)`, which wins. They
+  show until the person opens the chat once on this phone; from then on the
+  bubble is the circle.
+- The chat opens at once (4.20.0): its page is loaded ahead, out of sight, once
+  the bubble has been on screen for a moment (not in Low Power Mode), and kept
+  for a while after the chat closes. Signing out throws it away.
+- The green dot and the red number sit in a see-through gap cut out of the
+  bubble (4.20.0), so they look right on any background (on "Glass" they sit on
+  the glass), and the dot shows beside the number too.
 - App Store privacy: chat messages are **Customer Support** data (under User
   Content).
 

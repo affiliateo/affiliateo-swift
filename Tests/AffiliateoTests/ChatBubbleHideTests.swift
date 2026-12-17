@@ -191,7 +191,7 @@ final class ChatBubbleHideTests: XCTestCase {
     func testTheXTakesTheGreenDotsCornerAndGivesItBack() throws {
         let view = bubble()
         view.update(unread: 0, online: true)
-        let dot = try XCTUnwrap(view.subviews.first { $0 !== view.hideBadge && $0.layer.cornerRadius == 8 && !($0 is UILabel) })
+        let dot = try XCTUnwrap(view.subviews.first { $0 !== view.hideBadge && $0.layer.cornerRadius == 6 && !($0 is UILabel) })
         XCTAssertFalse(dot.isHidden)
         view.startHideMode(reduceMotion: false)
         XCTAssertTrue(dot.isHidden)
