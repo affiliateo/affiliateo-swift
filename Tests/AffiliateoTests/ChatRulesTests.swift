@@ -361,7 +361,7 @@ final class ChatRulesTests: XCTestCase {
         XCTAssertEqual(ChatRules.jiggleSwing, 0.13)
         XCTAssertEqual(ChatRules.jiggleDegrees, 2.5)
         XCTAssertEqual(ChatRules.hideBadgeSize, 18)
-        XCTAssertEqual(ChatRules.hideBadgeCorner, 6)
+        XCTAssertEqual(ChatRules.hideBadgeCorner, ChatRules.hideBadgeSize / 2)
         XCTAssertEqual(ChatRules.hiddenKey("app_1"), "affiliateo_chat_hidden_app_1")
     }
 

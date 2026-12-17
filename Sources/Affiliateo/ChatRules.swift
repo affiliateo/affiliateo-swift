@@ -875,10 +875,11 @@ enum ChatRules {
     /// bubble barely shows a smaller tilt.
     static let jiggleDegrees: Double = 2.5
     static let jiggleSwing: TimeInterval = 0.13
-    /// The X: a red rounded square (the red of the unread number) with a
+    /// The X: a red circle (the red of the unread number; 4.21.1, a rounded
+    /// square before) with a
     /// white edge and a white cross, the size of the app's own X on its cards.
     static let hideBadgeSize: Double = 18
-    static let hideBadgeCorner: Double = 6
+    static let hideBadgeCorner: Double = 9
     /// Where the X's square starts, from the circle's top-left corner: a
     /// little out, so it hangs over the circle's edge.
     static let hideBadgeInset: Double = -3

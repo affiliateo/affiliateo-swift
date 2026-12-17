@@ -1,9 +1,11 @@
 // swift-tools-version: 5.9
 //
-// SDK version: 4.21.0
+// SDK version: 4.21.1
 // Swift Package Manager resolves the actual version from git tags, not
 // from this file. The marker above documents the current source state
 // so casual readers don't have to cross-reference the latest tag.
+// 4.21.1: the red X that hides the bubble (hold it) is a circle, not a
+//   rounded square.
 // 4.21.0: the words stay on the chat bubble.
 //   - "Chat with us", in the person's language or in the owner's own words,
 //     is on the bubble all the time. 4.20.0 took it away once the chat had

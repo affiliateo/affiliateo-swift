@@ -1556,7 +1556,7 @@ final class ChatBubbleView: UIView {
         addGestureRecognizer(hold)
     }
 
-    /// The red X: a rounded square in the unread number's red with a white
+    /// The red X: a circle (4.21.1) in the unread number's red with a white
     /// cross, hung over the circle's top-left edge.
     /// It takes no touches itself: the bubble decides what a tap hit.
     private static func makeHideBadge() -> UIView {

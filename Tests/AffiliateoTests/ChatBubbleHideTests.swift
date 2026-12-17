@@ -43,7 +43,7 @@ final class ChatBubbleHideTests: XCTestCase {
         XCTAssertTrue(view.isHideMode)
         XCTAssertFalse(view.hideBadge.isHidden)
         XCTAssertEqual(view.hideBadge.frame, CGRect(x: -3, y: -3, width: 18, height: 18))
-        XCTAssertEqual(view.hideBadge.layer.cornerRadius, 6)
+        XCTAssertEqual(view.hideBadge.layer.cornerRadius, 9, "a circle (4.21.1)")
         // Above the red number and the green dot.
         XCTAssertEqual(view.subviews.last, view.hideBadge)
 
