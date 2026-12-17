@@ -1,9 +1,18 @@
 // swift-tools-version: 5.9
 //
-// SDK version: 4.20.0
+// SDK version: 4.21.0
 // Swift Package Manager resolves the actual version from git tags, not
 // from this file. The marker above documents the current source state
 // so casual readers don't have to cross-reference the latest tag.
+// 4.21.0: the words stay on the chat bubble.
+//   - "Chat with us", in the person's language or in the owner's own words,
+//     is on the bubble all the time. 4.20.0 took it away once the chat had
+//     been opened on the phone, and the bubble was a plain circle again.
+//   - setChatBubbleLabel("") follows the dashboard, as nil does: there is no
+//     bubble without words any more.
+//   - The red number and the green dot are bigger and sit right on the
+//     bubble's edge, with no ring and no gap around them. On a glass bubble
+//     they are glass too, and the bubble has no white edge any more.
 // 4.20.0: the chat opens at once, and the bubble can say "Chat with us".
 //   - Once the bubble has been on screen for a second and a half, the chat
 //     page is loaded ahead, out of sight, and the same page is kept after the

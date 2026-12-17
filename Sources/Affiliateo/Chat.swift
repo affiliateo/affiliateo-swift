@@ -88,7 +88,7 @@ final class LiveChat {
     /// The app's own message box text (setChatPlaceholder), over the dashboard's.
     private var placeholder: String?
     /// The app's own words on the bubble (setChatBubbleLabel): nil leaves it
-    /// to the dashboard, empty is none (4.20.0).
+    /// to the dashboard, and so does an empty one (4.20.0).
     private var label: String?
 
     // The chat page, loaded ahead and kept (4.20.0).
@@ -566,7 +566,7 @@ final class LiveChat {
         let size = CGFloat(UIDevice.current.userInterfaceIdiom == .phone ? style.sizePhone : style.size)
         let glass = style.style == "glass"
         let language = Locale.preferredLanguages.first ?? "en"
-        let words = ChatRules.bubbleLabel(own: label, bubble: config.bubble, language: language, opened: openedOnce(env.appId))
+        let words = ChatRules.bubbleLabel(own: label, bubble: config.bubble, language: language)
         let room = window.bounds.width
         if let existing = bubble, existing.size != size || existing.glass != glass || existing.colors != (style.color, style.iconColor)
             || existing.label != words || (words != nil && existing.room != room) {
@@ -592,12 +592,6 @@ final class LiveChat {
         view.isHidden = false
         paintBubble()
         startSocket()
-    }
-
-    /// The chat was opened on this phone before (4.20.0): no words on the
-    /// bubble any more. Somebody with a thread has opened it.
-    private func openedOnce(_ appId: String) -> Bool {
-        UserDefaults.standard.bool(forKey: ChatRules.openedKey(appId)) || storedToken(appId) != nil
     }
 
     /// THE BUBBLE IS FOR THE APP'S PAGES (4.15.2, review E1): it sits just
@@ -1023,8 +1017,6 @@ final class LiveChat {
             guard let self, let controller, self.screen === controller else { return }
             self.stopSocket()
             self.bubble?.isHidden = true
-            // The words on the bubble have done their work (4.20.0).
-            UserDefaults.standard.set(true, forKey: ChatRules.openedKey(appId))
             self.syncWiggle()
             self.openRetries = 0
             // They are reading the chat now: its notifications leave the
@@ -1367,6 +1359,42 @@ final class LiveChat {
     }
 }
 
+/// The red number or the green dot on the bubble: a round-ended shape in one
+/// color, with no ring around it. Glass when the bubble is glass (4.21.0), with
+/// more of its color than the bubble keeps, so white digits stay easy to read.
+/// It takes no touches: the bubble under it does.
+@MainActor
+final class ChatBadge: UIView {
+    let text = UILabel()
+    private let effect: UIVisualEffectView?
+
+    init(color: UIColor, glass: Bool) {
+        effect = glass ? ChatBubbleView.glass(color, keeping: 0.82, interactive: false) : nil
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        text.textColor = .white
+        text.textAlignment = .center
+        if let effect {
+            addSubview(effect)
+            effect.contentView.addSubview(text)
+        } else {
+            backgroundColor = color
+            addSubview(text)
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.cornerRadius = bounds.height / 2
+        effect?.frame = bounds
+        effect?.layer.cornerRadius = bounds.height / 2
+        text.frame = bounds
+    }
+}
+
 // MARK: - The bubble
 
 /// The floating chat bubble, on the app's pages: LiveChat.keepOnPages puts it
@@ -1404,8 +1432,9 @@ final class ChatBubbleView: UIView {
     private let onTap: () -> Void
     /// The bubble's spoken words, in the phone's first language.
     private let words = ChatRules.ChatWords.forLanguage(Locale.preferredLanguages.first ?? "en")
-    private let pill = UILabel()
-    private let dot = UIView()
+    /// The red number and the green dot: glass when the bubble is (4.21.0).
+    let pill: ChatBadge
+    let dot: ChatBadge
     /// Words beside the icon (4.20.0); nil for the circle.
     let label: String?
     /// The width of the window the words were fitted into.
@@ -1414,10 +1443,6 @@ final class ChatBubbleView: UIView {
     let width: CGFloat
     private let rightToLeft: Bool
     private let labelView = UILabel()
-    /// The colored part: what the gaps around the number and the dot are cut
-    /// out of. Nil for glass: the system draws Liquid Glass itself and pays no
-    /// attention to a mask, so there the two sit on the glass.
-    private var face: CALayer?
     /// The side of the circle a bubble with words hangs on while it is
     /// dragged; nil while nobody drags it.
     private var dragHangsRight: Bool?
@@ -1468,7 +1493,9 @@ final class ChatBubbleView: UIView {
         self.ink = Self.uiColor(iconColor) ?? .white
         self.onHide = onHide
         self.onTap = onTap
-        self.hideBadge = Self.makeHideBadge(border: CGFloat(ChatRules.badgeMetrics(size: Double(size)).border))
+        self.hideBadge = Self.makeHideBadge()
+        self.pill = ChatBadge(color: UIColor(red: 0xEF / 255, green: 0x44 / 255, blue: 0x44 / 255, alpha: 1), glass: glass)
+        self.dot = ChatBadge(color: UIColor(red: 0x22 / 255, green: 0xC5 / 255, blue: 0x5E / 255, alpha: 1), glass: glass)
         self.badge = ChatRules.badgeMetrics(size: Double(size))
         self.label = label
         self.rightToLeft = rightToLeft
@@ -1491,18 +1518,11 @@ final class ChatBubbleView: UIView {
             addSolid()
         }
 
-        pill.backgroundColor = UIColor(red: 0xEF / 255, green: 0x44 / 255, blue: 0x44 / 255, alpha: 1)
-        pill.textColor = .white
-        pill.font = .systemFont(ofSize: CGFloat(badge.pillFont), weight: .bold)
-        pill.textAlignment = .center
-        pill.layer.cornerRadius = CGFloat(badge.pillHeight) / 2 - CGFloat(badge.border)
-        pill.clipsToBounds = true
+        pill.text.font = .systemFont(ofSize: CGFloat(badge.pillFont), weight: .bold)
         pill.isHidden = true
         addSubview(pill)
 
-        dot.frame = dotPlace.insetBy(dx: CGFloat(badge.border), dy: CGFloat(badge.border))
-        dot.backgroundColor = UIColor(red: 0x22 / 255, green: 0xC5 / 255, blue: 0x5E / 255, alpha: 1)
-        dot.layer.cornerRadius = dot.frame.width / 2
+        dot.frame = CGRect(x: -badge.dotOffset, y: -badge.dotOffset, width: badge.dot, height: badge.dot)
         dot.isHidden = true
         addSubview(dot)
 
@@ -1536,18 +1556,16 @@ final class ChatBubbleView: UIView {
         addGestureRecognizer(hold)
     }
 
-    /// The red X: a rounded square in the unread number's red, with its
-    /// white edge and a white cross, hung over the circle's top-left edge.
+    /// The red X: a rounded square in the unread number's red with a white
+    /// cross, hung over the circle's top-left edge.
     /// It takes no touches itself: the bubble decides what a tap hit.
-    private static func makeHideBadge(border: CGFloat) -> UIView {
+    private static func makeHideBadge() -> UIView {
         let frame = ChatRules.hideBadgeFrame()
         let side = CGFloat(frame.size)
         let badge = UIView(frame: CGRect(x: frame.x, y: frame.y, width: side, height: side))
         badge.backgroundColor = UIColor(red: 0xEF / 255, green: 0x44 / 255, blue: 0x44 / 255, alpha: 1)
         badge.layer.cornerRadius = CGFloat(ChatRules.hideBadgeCorner)
         badge.layer.cornerCurve = .continuous
-        badge.layer.borderWidth = border
-        badge.layer.borderColor = UIColor.white.cgColor
         badge.isUserInteractionEnabled = false
         badge.isAccessibilityElement = false
         let cross = UIBezierPath()
@@ -1590,14 +1608,12 @@ final class ChatBubbleView: UIView {
         let light = UIColor(red: r * 0.55 + 0.45, green: g * 0.55 + 0.45, blue: b * 0.55 + 0.45, alpha: 1)
         circle.colors = [light.cgColor, tint.cgColor]
         layer.addSublayer(circle)
-        face = circle
         layer.addSublayer(makeGlyph())
         if label != nil { addSubview(labelView) }
     }
 
     /// The shadow under the bubble, drawn only OUTSIDE its edge (as a web
-    /// page's box shadow is), so none of it shows in the gaps cut out of the
-    /// bubble (4.20.0).
+    /// page's box shadow is), so none of it shows through the glass.
     private func addShadow(color: UIColor, opacity: Float, radius: CGFloat) {
         let shape = UIBezierPath(roundedRect: bounds, cornerRadius: size / 2)
         let shadow = CALayer()
@@ -1646,41 +1662,38 @@ final class ChatBubbleView: UIView {
         backgroundColor = .clear
         addShadow(color: .black, opacity: 0.18, radius: 10)
 
-        let effect: UIVisualEffectView
-        // Liquid Glass needs the iOS 26 SDK (Xcode 26, Swift 6.2): an app built
-        // with an older Xcode still compiles and gets the frosted glass
-        // (4.15.2, review E19).
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            let liquid = UIGlassEffect()
-            liquid.tintColor = tint.withAlphaComponent(0.6)
-            liquid.isInteractive = true
-            effect = UIVisualEffectView(effect: liquid)
-            effect.cornerConfiguration = .capsule()
-        } else {
-            effect = frostedGlass()
-        }
-        #else
-        effect = frostedGlass()
-        #endif
+        let effect = Self.glass(tint, keeping: 0.6, interactive: true)
         effect.frame = bounds
+        effect.layer.cornerRadius = size / 2
         addSubview(effect)
 
         effect.contentView.layer.addSublayer(makeGlyph())
         if label != nil { effect.contentView.addSubview(labelView) }
     }
 
-    /// Frosted glass, tinted with the circle's color, with a fine white edge:
-    /// the glass before iOS 26, and on any iOS for an app built with an older Xcode.
-    private func frostedGlass() -> UIVisualEffectView {
+    /// Glass in a color, with round ends: Liquid Glass on iOS 26 and later,
+    /// and before that (or in an app built with an older Xcode) frosted glass
+    /// washed with the color, which needs its corner radius from whoever sizes
+    /// it. `share` is how much of the color stays.
+    static func glass(_ color: UIColor, keeping share: CGFloat, interactive: Bool) -> UIVisualEffectView {
+        // Liquid Glass needs the iOS 26 SDK (Xcode 26, Swift 6.2): an app built
+        // with an older Xcode still compiles and gets the frosted glass
+        // (4.15.2, review E19).
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            let liquid = UIGlassEffect()
+            liquid.tintColor = color.withAlphaComponent(share)
+            liquid.isInteractive = interactive
+            let effect = UIVisualEffectView(effect: liquid)
+            effect.cornerConfiguration = .capsule()
+            return effect
+        }
+        #endif
         let effect = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
-        let wash = UIView(frame: bounds)
-        wash.backgroundColor = tint.withAlphaComponent(0.6)
+        let wash = UIView(frame: effect.bounds)
+        wash.backgroundColor = color.withAlphaComponent(share)
         wash.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         effect.contentView.addSubview(wash)
-        effect.layer.cornerRadius = size / 2
-        effect.layer.borderWidth = 1
-        effect.layer.borderColor = UIColor.white.withAlphaComponent(0.45).cgColor
         effect.clipsToBounds = true
         return effect
     }
@@ -1710,12 +1723,11 @@ final class ChatBubbleView: UIView {
 
     func update(unread: Int, online: Bool) {
         if let text = ChatRules.badgeText(unread) {
-            pill.text = text
+            pill.text.text = text
             let height = CGFloat(badge.pillHeight)
             let offset = CGFloat(badge.pillOffset)
-            let across = max(height, ceil(pill.intrinsicContentSize.width) + 2 * CGFloat(badge.pillPadding))
-            pillPlace = CGRect(x: width + offset - across, y: -offset, width: across, height: height)
-            pill.frame = pillPlace.insetBy(dx: CGFloat(badge.border), dy: CGFloat(badge.border))
+            let across = max(height, ceil(pill.text.intrinsicContentSize.width) + 2 * CGFloat(badge.pillPadding))
+            pill.frame = CGRect(x: width + offset - across, y: -offset, width: across, height: height)
             pill.isHidden = false
             accessibilityLabel = words.unread(unread)
         } else {
@@ -1729,46 +1741,9 @@ final class ChatBubbleView: UIView {
         accessibilityValue = nil
     }
 
-    /// The red number's whole place, the gap around it included.
-    private var pillPlace: CGRect = .zero
-    /// The green dot's.
-    private var dotPlace: CGRect {
-        CGRect(x: -badge.dotOffset, y: -badge.dotOffset, width: badge.dot, height: badge.dot)
-    }
-
     /// The green dot, unless the X sits in its corner (4.19.0).
     private func showDot() {
         dot.isHidden = !dotDue || isHideMode
-        cutGaps()
-    }
-
-    /// The places cut out of the bubble right now, for the number and the dot
-    /// that show.
-    var gaps: [CGRect] {
-        (pill.isHidden ? [] : [pillPlace]) + (dot.isHidden ? [] : [dotPlace])
-    }
-
-    /// A see-through gap around the red number and the green dot (4.20.0):
-    /// their whole place is cut out of the bubble, so the app's page shows
-    /// there, whatever its color. It was a white ring before.
-    private func cutGaps() {
-        guard let face else { return }
-        let gaps = gaps
-        guard !gaps.isEmpty else {
-            face.mask = nil
-            return
-        }
-        // Everything but the gaps; the frame reaches past them, and the
-        // bubble's own rounded edge ends the rest.
-        let path = UIBezierPath(rect: bounds.insetBy(dx: -size, dy: -size))
-        for gap in gaps { path.append(UIBezierPath(roundedRect: gap, cornerRadius: gap.height / 2)) }
-        let mask = face.mask as? CAShapeLayer ?? CAShapeLayer()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        mask.fillRule = .evenOdd
-        mask.path = path.cgPath
-        face.mask = mask
-        CATransaction.commit()
     }
 
     /// In the owner's corner, or where the person left it, kept inside the window.

@@ -23,21 +23,17 @@ final class ChatReadyRulesTests: XCTestCase {
 
     func testThePersonsLanguageThenTheMainWords() {
         let b = bubble(##"{"label":"Chat with us","labels":{"es":"Habla con nosotros"}}"##)
-        XCTAssertEqual(ChatRules.bubbleLabel(own: nil, bubble: b, language: "es-MX", opened: false), "Habla con nosotros")
-        XCTAssertEqual(ChatRules.bubbleLabel(own: nil, bubble: b, language: "sv", opened: false), "Chat with us")
+        XCTAssertEqual(ChatRules.bubbleLabel(own: nil, bubble: b, language: "es-MX"), "Habla con nosotros")
+        XCTAssertEqual(ChatRules.bubbleLabel(own: nil, bubble: b, language: "sv"), "Chat with us")
     }
 
-    func testTheAppsOwnWordsWinAndEmptyMeansNone() {
-        let b = bubble(##"{"label":"Chat with us"}"##)
-        XCTAssertEqual(ChatRules.bubbleLabel(own: " Ask\n us ", bubble: b, language: "en", opened: false), "Ask us")
-        XCTAssertNil(ChatRules.bubbleLabel(own: "", bubble: b, language: "en", opened: false))
-        XCTAssertNil(ChatRules.bubbleLabel(own: "   ", bubble: b, language: "en", opened: false))
-    }
-
-    func testNoWordsOnceTheChatWasOpened() {
-        let b = bubble(##"{"label":"Chat with us"}"##)
-        XCTAssertNil(ChatRules.bubbleLabel(own: nil, bubble: b, language: "en", opened: true))
-        XCTAssertNil(ChatRules.bubbleLabel(own: "Ask us", bubble: b, language: "en", opened: true))
+    func testTheAppsOwnWordsWinAndEmptyFollowsTheDashboard() {
+        let b = bubble(##"{"label":"Chat with us","labels":{"es":"Habla con nosotros"}}"##)
+        XCTAssertEqual(ChatRules.bubbleLabel(own: " Ask\n us ", bubble: b, language: "es"), "Ask us")
+        XCTAssertEqual(ChatRules.bubbleLabel(own: "", bubble: b, language: "en"), "Chat with us")
+        XCTAssertEqual(ChatRules.bubbleLabel(own: "   ", bubble: b, language: "es"), "Habla con nosotros")
+        // Only a server from before the words says none.
+        XCTAssertNil(ChatRules.bubbleLabel(own: nil, bubble: bubble("{}"), language: "en"))
     }
 
     func testLongWordsAreCutAt24Characters() {

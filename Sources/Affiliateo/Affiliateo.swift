@@ -1412,11 +1412,11 @@ public enum Affiliateo {
 
     /// Your own words on the chat bubble (4.20.0), over the "Words on the
     /// bubble" setting in your dashboard's Live Chat settings: up to 24
-    /// characters, in your app's own language. An empty text shows none (the
-    /// round bubble); `nil` follows the dashboard.
+    /// characters, in your app's own language. `nil` or an empty text follows
+    /// the dashboard, which says "Chat with us" in the person's language
+    /// until you write your own there.
     ///
-    /// They show beside the chat icon until the person opens the chat once on
-    /// this phone. From then on the bubble is the circle.
+    /// They are always on the bubble, beside the chat icon (4.21.0).
     ///
     /// ```swift
     /// Affiliateo.setChatBubbleLabel(String(localized: "Ask us"))

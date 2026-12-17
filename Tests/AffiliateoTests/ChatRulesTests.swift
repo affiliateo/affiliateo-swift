@@ -331,9 +331,9 @@ final class ChatRulesTests: XCTestCase {
         let old = ChatRules.parseConfig(Data(#"{"enabled":true,"bubble":{"size":"large","size_points":64}}"#.utf8))
         XCTAssertEqual(old.bubble.sizePhone, 64)
         // The website's pinned numbers (bubble-options.test.ts).
-        XCTAssertEqual(ChatRules.badgeMetrics(size: 56), .init(pillHeight: 20, pillFont: 11, pillPadding: 5, pillOffset: 4, dot: 16, dotOffset: 2, border: 2))
-        XCTAssertEqual(ChatRules.badgeMetrics(size: 48), .init(pillHeight: 17, pillFont: 9.5, pillPadding: 4, pillOffset: 3, dot: 14, dotOffset: 2, border: 1.5))
-        XCTAssertEqual(ChatRules.badgeMetrics(size: 64), .init(pillHeight: 23, pillFont: 12.5, pillPadding: 6, pillOffset: 5, dot: 18, dotOffset: 2, border: 2))
+        XCTAssertEqual(ChatRules.badgeMetrics(size: 56), .init(pillHeight: 24, pillFont: 14, pillPadding: 7, pillOffset: 4, dot: 18, dotOffset: 1))
+        XCTAssertEqual(ChatRules.badgeMetrics(size: 48), .init(pillHeight: 21, pillFont: 12, pillPadding: 6, pillOffset: 3, dot: 15, dotOffset: 1))
+        XCTAssertEqual(ChatRules.badgeMetrics(size: 64), .init(pillHeight: 27, pillFont: 16, pillPadding: 8, pillOffset: 5, dot: 21, dotOffset: 1))
     }
 
     // MARK: 4.15.2

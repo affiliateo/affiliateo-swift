@@ -74,8 +74,9 @@ enum ChatRules {
         /// Seconds between two wiggles of the bubble (4.17.0); 0 is off, and
         /// so is a server from before the wiggle.
         var wiggleSeconds = 0
-        /// Words beside the icon until the chat is first opened on this phone
-        /// (4.20.0): for every language without words of its own; nil for none.
+        /// The words beside the icon (4.20.0), always there since 4.21.0: for
+        /// every language without words of its own; nil only from a server
+        /// from before them.
         var label: String? = nil
         /// Those words by two-letter language.
         var labels: [String: String] = [:]
@@ -538,9 +539,8 @@ enum ChatRules {
 
     /// The red number and the green dot for a circle of `size` points, scaled
     /// from the 56-point bubble's (the website's badgeMetrics; the same numbers).
-    /// `border` was their white ring; since 4.20.0 it is a gap: they are drawn
-    /// smaller by that much on each side, and their whole place is cut out of
-    /// the bubble, so the app's page shows through around them.
+    /// Each sits right on the bubble's round edge, its offset out from the
+    /// bubble's corner, with no ring and no gap around it (4.21.0).
     struct BadgeMetrics: Equatable {
         let pillHeight: Double
         let pillFont: Double
@@ -548,19 +548,17 @@ enum ChatRules {
         let pillOffset: Double
         let dot: Double
         let dotOffset: Double
-        let border: Double
     }
 
     static func badgeMetrics(size: Double) -> BadgeMetrics {
         let s = size / 56
         return BadgeMetrics(
-            pillHeight: (20 * s).rounded(),
-            pillFont: (11 * s * 2).rounded() / 2,
-            pillPadding: (5 * s).rounded(),
+            pillHeight: (24 * s).rounded(),
+            pillFont: (14 * s * 2).rounded() / 2,
+            pillPadding: (7 * s).rounded(),
             pillOffset: (4 * s).rounded(),
-            dot: (16 * s).rounded(),
-            dotOffset: (2 * s).rounded(),
-            border: s < 1 ? 1.5 : 2
+            dot: (18 * s).rounded(),
+            dotOffset: s.rounded()
         )
     }
 
@@ -572,15 +570,12 @@ enum ChatRules {
 
     // MARK: Words on the bubble (4.20.0)
     //
-    // "Chat with us" beside the icon until the person opens the chat once on
-    // this phone; then the bubble is the circle for good. The website's
-    // bubble and the other SDKs do the same (KEEP IN STEP).
+    // "Chat with us" beside the icon, always (4.21.0; until then they went once
+    // the chat was first opened, and the bubble was a plain circle). The
+    // website's bubble and the other SDKs do the same (KEEP IN STEP).
 
     /// The longest the words on the bubble may be, in characters.
     static let labelLimit = 24
-
-    /// Where the phone remembers that the chat was opened once.
-    static func openedKey(_ appId: String) -> String { "affiliateo_chat_opened_\(appId)" }
 
     /// Words as the bubble can show them: on one line, trimmed, at most
     /// `labelLimit` characters; nil when nothing is left.
@@ -590,14 +585,12 @@ enum ChatRules {
         return cut.isEmpty ? nil : cut
     }
 
-    /// What the bubble says: nothing once the chat was opened on this phone;
-    /// else the app's own words (`own`: nil leaves it to the dashboard, empty
-    /// is none), else the dashboard's in the person's language, else the
-    /// dashboard's.
-    static func bubbleLabel(own: String?, bubble: Bubble, language: String, opened: Bool) -> String? {
-        guard !opened else { return nil }
-        if let own { return labelText(own) }
-        return bubble.labels[String(language.lowercased().prefix(2))] ?? bubble.label
+    /// What the bubble says: the app's own words (`own`; nil or empty leaves
+    /// it to the dashboard), else the dashboard's in the person's language,
+    /// else the dashboard's main ones. Nil only from a server from before the
+    /// words.
+    static func bubbleLabel(own: String?, bubble: Bubble, language: String) -> String? {
+        labelText(own) ?? bubble.labels[String(language.lowercased().prefix(2))] ?? bubble.label
     }
 
     /// The bubble with words, from the circle's size: the same height, the

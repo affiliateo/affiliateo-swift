@@ -4,7 +4,7 @@ import XCTest
 @testable import Affiliateo
 
 /// 4.20.0, on the bubble itself: words beside the icon, the green dot beside
-/// the red number, and the see-through gaps around both.
+/// the red number, both with no ring around them.
 @MainActor
 final class ChatBubbleLabelTests: XCTestCase {
     private let appId = "label-tests"
@@ -85,46 +85,50 @@ final class ChatBubbleLabelTests: XCTestCase {
         XCTAssertEqual(wide.frame.maxY, circle.frame.maxY, accuracy: 0.01)
     }
 
-    func testTheDotShowsBesideTheNumberWithAGapAroundBoth() {
+    func testTheDotAndTheNumberSitOnTheBubblesEdge() {
         let view = bubble(nil)
         view.update(unread: 0, online: false)
-        XCTAssertEqual(view.gaps, [])
-        view.update(unread: 0, online: true)
-        XCTAssertEqual(view.gaps, [CGRect(x: -2, y: -2, width: 16, height: 16)])
+        XCTAssertTrue(view.dot.isHidden)
+        XCTAssertTrue(view.pill.isHidden)
         view.update(unread: 1, online: true)
-        XCTAssertEqual(view.gaps, [CGRect(x: 40, y: -4, width: 20, height: 20), CGRect(x: -2, y: -2, width: 16, height: 16)])
+        XCTAssertFalse(view.dot.isHidden)
+        XCTAssertFalse(view.pill.isHidden)
+        XCTAssertEqual(view.dot.frame, CGRect(x: -1, y: -1, width: 18, height: 18))
+        XCTAssertEqual(view.pill.frame, CGRect(x: 36, y: -4, width: 24, height: 24))
         // At the far end of a bubble with words.
         let wide = bubble()
         wide.update(unread: 1, online: false)
-        XCTAssertEqual(wide.gaps.first?.maxX ?? 0, wide.width + 4, accuracy: 0.01)
-        // The X takes the dot's corner, gap and all.
+        XCTAssertEqual(wide.pill.frame.maxX, wide.width + 4, accuracy: 0.01)
+        // The X takes the dot's corner.
         view.startHideMode(reduceMotion: true)
-        XCTAssertEqual(view.gaps.count, 1)
+        XCTAssertTrue(view.dot.isHidden)
         view.endHideMode()
-        XCTAssertEqual(view.gaps.count, 2)
-    }
-
-    func testTheGapsAreCutOutOfTheBubble() throws {
-        let view = bubble(nil)
-        view.update(unread: 1, online: true)
-        let face = try XCTUnwrap(view.layer.sublayers?.first { $0 is CAGradientLayer })
-        let mask = try XCTUnwrap(face.mask as? CAShapeLayer)
-        XCTAssertEqual(mask.fillRule, .evenOdd)
-        let path = try XCTUnwrap(mask.path)
-        // The middle stays; the number's and the dot's places are gone.
-        XCTAssertTrue(path.contains(CGPoint(x: 28, y: 28), using: .evenOdd))
-        XCTAssertFalse(path.contains(CGPoint(x: 50, y: 6), using: .evenOdd))
-        XCTAssertFalse(path.contains(CGPoint(x: 6, y: 6), using: .evenOdd))
-        view.update(unread: 0, online: false)
-        XCTAssertNil(face.mask)
+        XCTAssertFalse(view.dot.isHidden)
     }
 
     func testNoWhiteRings() {
-        let view = bubble(nil)
-        view.update(unread: 1, online: true)
-        for sub in view.subviews where sub !== view.hideBadge { XCTAssertEqual(sub.layer.borderWidth, 0) }
-        // The X keeps its white edge.
-        XCTAssertEqual(view.hideBadge.layer.borderWidth, 2)
+        for glass in [false, true] {
+            let view = bubble(nil, glass: glass)
+            view.update(unread: 1, online: true)
+            view.layoutIfNeeded()
+            var all = view.subviews
+            while let sub = all.popLast() {
+                XCTAssertEqual(sub.layer.borderWidth, 0)
+                all += sub.subviews
+            }
+            // No gap either: nothing is cut out of the bubble's color.
+            XCTAssertNil(view.layer.sublayers?.first { $0 is CAGradientLayer }?.mask)
+        }
+    }
+
+    func testTheNumberAndTheDotAreGlassWhenTheBubbleIs() {
+        let glass = bubble(nil, glass: true)
+        let solid = bubble(nil)
+        for badge in [glass.pill, glass.dot] { XCTAssertTrue(badge.subviews.contains { $0 is UIVisualEffectView }) }
+        for badge in [solid.pill, solid.dot] {
+            XCTAssertFalse(badge.subviews.contains { $0 is UIVisualEffectView })
+            XCTAssertNotNil(badge.backgroundColor)
+        }
     }
 
     func testAWideBubbleTurnsLess() throws {
